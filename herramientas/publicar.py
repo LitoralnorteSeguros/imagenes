@@ -3,7 +3,7 @@
 
 Solo se usa despues de que Facundo dio el OK.
 Uso:
-  python3 publicar.py --imagen URL_JPG_PUBLICA --texto-archivo copy.txt
+  python3 publicar.py --imagen URL_JPG_PUBLICA --texto-archivo copy.txt [--red instagram|facebook]
   python3 publicar.py --verificar            (solo lectura, no publica)
 
 Lee el token de la variable de entorno META_TOKEN. Nunca lo imprime.
@@ -14,6 +14,7 @@ import argparse, json, os, sys, time, urllib.parse, urllib.request, urllib.error
 
 API = "https://graph.facebook.com/v23.0"
 IG_ID = "17841480900479744"  # @litoralnorteseguros
+PAGE_ID = "1520096974523456"  # Pagina de Facebook Litoral Norte Seguros
 
 
 def token():
@@ -23,8 +24,8 @@ def token():
     return t
 
 
-def call(method, path, params):
-    params = dict(params, access_token=token())
+def call(method, path, params, tok=None):
+    params = dict(params, access_token=tok or token())
     data = urllib.parse.urlencode(params).encode()
     if method == "GET":
         req = urllib.request.Request(f"{API}/{path}?{data.decode()}")
@@ -64,7 +65,22 @@ def publicar(imagen, texto):
     pub = call("POST", f"{IG_ID}/media_publish", {"creation_id": cid})
     mid = pub["id"]
     link = call("GET", mid, {"fields": "permalink"}).get("permalink")
-    print(json.dumps({"media_id": mid, "permalink": link}))
+    print(json.dumps({"red": "instagram", "media_id": mid, "permalink": link}))
+
+
+def page_token():
+    for pg in call("GET", "me/accounts", {"fields": "id,access_token"}).get("data", []):
+        if pg.get("id") == PAGE_ID and pg.get("access_token"):
+            return pg["access_token"]
+    sys.exit("ERROR: el token no tiene acceso a la Pagina de Facebook (falta pages_manage_posts o el activo)")
+
+
+def publicar_facebook(imagen, texto):
+    pt = page_token()
+    r = call("POST", f"{PAGE_ID}/photos", {"url": imagen, "message": texto, "published": "true"}, tok=pt)
+    pid = r.get("post_id") or r.get("id")
+    print(json.dumps({"red": "facebook", "post_id": pid,
+                      "permalink": f"https://www.facebook.com/{pid}"}))
 
 
 if __name__ == "__main__":
@@ -72,11 +88,13 @@ if __name__ == "__main__":
     ap.add_argument("--verificar", action="store_true")
     ap.add_argument("--imagen")
     ap.add_argument("--texto-archivo")
+    ap.add_argument("--red", choices=["instagram", "facebook"], default="instagram")
     a = ap.parse_args()
     if a.verificar:
         verificar()
     elif a.imagen and a.texto_archivo:
         with open(a.texto_archivo, encoding="utf-8") as f:
-            publicar(a.imagen, f.read().strip())
+            texto = f.read().strip()
+        (publicar_facebook if a.red == "facebook" else publicar)(a.imagen, texto)
     else:
         ap.print_help()

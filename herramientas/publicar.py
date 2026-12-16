@@ -4,6 +4,7 @@
 Solo se usa despues de que Facundo dio el OK.
 Uso:
   python3 publicar.py --imagen URL_JPG_PUBLICA --texto-archivo copy.txt [--red instagram|facebook]
+  python3 publicar.py --imagen URL1 --imagen URL2 ... --texto-archivo copy.txt   (carrusel, 2 a 10 imagenes)
   python3 publicar.py --verificar            (solo lectura, no publica)
 
 Lee el token de la variable de entorno META_TOKEN. Nunca lo imprime.
@@ -48,11 +49,7 @@ def verificar():
     print(json.dumps({"cuenta": info, "cupo": cupo.get("data")}, ensure_ascii=False))
 
 
-def publicar(imagen, texto):
-    if not imagen.lower().split("?")[0].endswith((".jpg", ".jpeg")):
-        sys.exit("ERROR: Instagram solo acepta JPG por la API")
-    cont = call("POST", f"{IG_ID}/media", {"image_url": imagen, "caption": texto})
-    cid = cont["id"]
+def esperar(cid):
     for _ in range(30):
         st = call("GET", cid, {"fields": "status_code"}).get("status_code")
         if st == "FINISHED":
@@ -62,6 +59,23 @@ def publicar(imagen, texto):
         time.sleep(4)
     else:
         sys.exit("ERROR: el contenedor no termino de procesarse")
+
+
+def publicar(imagenes, texto):
+    for im in imagenes:
+        if not im.lower().split("?")[0].endswith((".jpg", ".jpeg")):
+            sys.exit("ERROR: Instagram solo acepta JPG por la API")
+    if len(imagenes) == 1:
+        cid = call("POST", f"{IG_ID}/media", {"image_url": imagenes[0], "caption": texto})["id"]
+    else:
+        hijos = []
+        for im in imagenes:
+            h = call("POST", f"{IG_ID}/media", {"image_url": im, "is_carousel_item": "true"})["id"]
+            esperar(h)
+            hijos.append(h)
+        cid = call("POST", f"{IG_ID}/media", {"media_type": "CAROUSEL", "children": ",".join(hijos),
+                                               "caption": texto})["id"]
+    esperar(cid)
     pub = call("POST", f"{IG_ID}/media_publish", {"creation_id": cid})
     mid = pub["id"]
     link = call("GET", mid, {"fields": "permalink"}).get("permalink")
@@ -75,10 +89,18 @@ def page_token():
     sys.exit("ERROR: el token no tiene acceso a la Pagina de Facebook (falta pages_manage_posts o el activo)")
 
 
-def publicar_facebook(imagen, texto):
+def publicar_facebook(imagenes, texto):
     pt = page_token()
-    r = call("POST", f"{PAGE_ID}/photos", {"url": imagen, "message": texto, "published": "true"}, tok=pt)
-    pid = r.get("post_id") or r.get("id")
+    if len(imagenes) == 1:
+        r = call("POST", f"{PAGE_ID}/photos", {"url": imagenes[0], "message": texto, "published": "true"}, tok=pt)
+        pid = r.get("post_id") or r.get("id")
+    else:
+        fotos = [call("POST", f"{PAGE_ID}/photos", {"url": im, "published": "false"}, tok=pt)["id"]
+                 for im in imagenes]
+        params = {"message": texto}
+        for i, f in enumerate(fotos):
+            params[f"attached_media[{i}]"] = json.dumps({"media_fbid": f})
+        pid = call("POST", f"{PAGE_ID}/feed", params, tok=pt)["id"]
     print(json.dumps({"red": "facebook", "post_id": pid,
                       "permalink": f"https://www.facebook.com/{pid}"}))
 
@@ -86,13 +108,15 @@ def publicar_facebook(imagen, texto):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--verificar", action="store_true")
-    ap.add_argument("--imagen")
+    ap.add_argument("--imagen", action="append", help="repetir para carrusel (2 a 10)")
     ap.add_argument("--texto-archivo")
     ap.add_argument("--red", choices=["instagram", "facebook"], default="instagram")
     a = ap.parse_args()
     if a.verificar:
         verificar()
     elif a.imagen and a.texto_archivo:
+        if len(a.imagen) > 10:
+            sys.exit("ERROR: maximo 10 imagenes por carrusel")
         with open(a.texto_archivo, encoding="utf-8") as f:
             texto = f.read().strip()
         (publicar_facebook if a.red == "facebook" else publicar)(a.imagen, texto)
